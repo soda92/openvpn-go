@@ -60,6 +60,7 @@ func startWorkers(config *config.Config, conn networkio.FramingConn,
 		KeyReady:             make(chan *session.DataChannelKey, 1),
 		TUNToData:            tunDevice.tunDown,
 		DataToTUN:            tunDevice.tunUp,
+		OnActivity:           tunDevice.NoteActivity,
 	}
 
 	// connect the packetmuxer and the datachannel

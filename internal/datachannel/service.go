@@ -36,6 +36,10 @@ type Service struct {
 
 	// KeyReady is where the TLSState layer passes us any new keys
 	KeyReady chan *session.DataChannelKey
+
+	// OnActivity, when set, is called after any successful data-channel
+	// decryption (including keepalive pings). Used for data-plane liveness.
+	OnActivity func()
 }
 
 // StartWorkers starts the data-channel workers.
@@ -65,6 +69,7 @@ func (s *Service) StartWorkers(
 		dataOrControlToMuxer: *s.DataOrControlToMuxer,
 		dataToTUN:            s.DataToTUN,
 		keyReady:             s.KeyReady,
+		onActivity:           s.OnActivity,
 		logger:               config.Logger(),
 		muxerToData:          s.MuxerToData,
 		sessionManager:       sessionManager,
@@ -87,6 +92,7 @@ type workersState struct {
 	dataOrControlToMuxer chan<- *model.Packet
 	dataToTUN            chan<- []byte
 	keyReady             <-chan *session.DataChannelKey
+	onActivity           func()
 	logger               model.Logger
 	muxerToData          <-chan *model.Packet
 	sessionManager       *session.Manager
@@ -169,6 +175,9 @@ func (ws *workersState) moveUpWorker() {
 			if err != nil {
 				ws.logger.Warnf("error decrypting: %v", err)
 				continue
+			}
+			if ws.onActivity != nil {
+				ws.onActivity()
 			}
 
 			if len(decrypted) == 16 {

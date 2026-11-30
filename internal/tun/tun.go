@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/soda92/openvpn-go/internal/model"
@@ -117,6 +118,10 @@ type TUN struct {
 
 	// writeDeadline is used to set the write deadline.
 	writeDeadline tunDeadline
+
+	// lastActivity is the UnixNano timestamp of the last decrypted data-channel
+	// packet (including keepalive pings), used by the provider watchdog.
+	lastActivity atomic.Int64
 }
 
 // newTUN creates a new TUN.
@@ -267,6 +272,32 @@ func (t *TUN) Gateway() string {
 // PeerID returns the peer-id assigned by the server.
 func (t *TUN) PeerID() int {
 	return t.session.TunnelInfo().PeerID
+}
+
+// PingInterval returns the server-pushed data-channel keepalive interval in
+// seconds (0 when the server did not push one).
+func (t *TUN) PingInterval() int {
+	return t.session.TunnelInfo().Ping
+}
+
+// PingRestart returns the server-pushed "restart after no traffic" interval in
+// seconds (0 when not pushed).
+func (t *TUN) PingRestart() int {
+	return t.session.TunnelInfo().PingRestart
+}
+
+// NoteActivity records a data-channel packet (including pings).
+func (t *TUN) NoteActivity() {
+	t.lastActivity.Store(time.Now().UnixNano())
+}
+
+// LastActivity returns the last data-channel activity timestamp.
+func (t *TUN) LastActivity() time.Time {
+	ns := t.lastActivity.Load()
+	if ns == 0 {
+		return time.Now()
+	}
+	return time.Unix(0, ns)
 }
 
 // Routes returns the pushed split-tunnel routes.
