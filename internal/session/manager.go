@@ -303,6 +303,8 @@ func (m *Manager) UpdateTunnelInfo(ti *model.TunnelInfo) {
 	m.tunnelInfo.Routes = ti.Routes
 	m.tunnelInfo.DNS = ti.DNS
 	m.tunnelInfo.Cipher = ti.Cipher
+	m.tunnelInfo.Ping = ti.Ping
+	m.tunnelInfo.PingRestart = ti.PingRestart
 
 	m.logger.Infof("Tunnel IP: %s", ti.IP)
 	m.logger.Infof("Gateway IP: %s", ti.GW)
@@ -314,13 +316,15 @@ func (m *Manager) TunnelInfo() model.TunnelInfo {
 	defer m.mu.Unlock()
 	m.mu.Lock()
 	return model.TunnelInfo{
-		GW:      m.tunnelInfo.GW,
-		IP:      m.tunnelInfo.IP,
-		MTU:     m.tunnelInfo.MTU,
-		NetMask: m.tunnelInfo.NetMask,
-		PeerID:  m.tunnelInfo.PeerID,
-		Routes:  m.tunnelInfo.Routes,
-		DNS:     m.tunnelInfo.DNS,
-		Cipher:  m.tunnelInfo.Cipher,
+		GW:          m.tunnelInfo.GW,
+		IP:          m.tunnelInfo.IP,
+		MTU:         m.tunnelInfo.MTU,
+		NetMask:     m.tunnelInfo.NetMask,
+		PeerID:      m.tunnelInfo.PeerID,
+		Routes:      m.tunnelInfo.Routes,
+		DNS:         m.tunnelInfo.DNS,
+		Cipher:      m.tunnelInfo.Cipher,
+		Ping:        m.tunnelInfo.Ping,
+		PingRestart: m.tunnelInfo.PingRestart,
 	}
 }
