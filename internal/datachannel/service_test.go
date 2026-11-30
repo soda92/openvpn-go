@@ -2,6 +2,7 @@ package datachannel
 
 import (
 	"testing"
+	"time"
 
 	"github.com/apex/log"
 	"github.com/soda92/openvpn-go/internal/model"
@@ -35,4 +36,32 @@ func TestService_StartWorkers(t *testing.T) {
 	muxerToData <- &model.Packet{Opcode: model.P_DATA_V1, Payload: []byte("bbb")}
 	workers.StartShutdown()
 	workers.WaitWorkersShutdown()
+}
+
+// The server pushes ping=10s; without a client ping the server's 120s
+// ping-restart drops a tunnel that still looks connected. This guards the
+// timer path (interval shortened to 1s here).
+func TestKeepaliveWorkerSendsPing(t *testing.T) {
+	sm := makeTestingSession()
+	sm.UpdateTunnelInfo(&model.TunnelInfo{Ping: 1})
+	wm := workers.NewManager(log.Log)
+	ws := &workersState{
+		keepalive:      make(chan []byte, 1),
+		workersManager: wm,
+		sessionManager: sm,
+		logger:         log.Log,
+	}
+	first := make(chan any)
+	close(first)
+	wm.StartWorker(func() { ws.keepaliveWorker(first) })
+	select {
+	case payload := <-ws.keepalive:
+		if len(payload) != 16 {
+			t.Fatalf("keepalive payload = %d bytes, want 16", len(payload))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("keepalive worker did not send a ping")
+	}
+	wm.StartShutdown()
+	wm.WaitWorkersShutdown()
 }
