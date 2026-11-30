@@ -2,8 +2,9 @@ package reliabletransport
 
 const (
 	// Capacity for the array of packets that we're tracking at any given moment (outgoing).
-	// This is defined by OpenVPN in ssl_pkt.h
-	RELIABLE_SEND_BUFFER_SIZE = 6
+	// Matches RELIABLE_CAPACITY in upstream src/openvpn/reliable.h. A smaller
+	// queue drops our own TLS records while a slow peer retransmits.
+	RELIABLE_SEND_BUFFER_SIZE = 12
 
 	// Capacity for the array of packets that we're tracking at any given moment (incoming).
 	// This is defined by OpenVPN in ssl_pkt.h

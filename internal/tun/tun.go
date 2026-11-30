@@ -18,8 +18,10 @@ import (
 )
 
 var (
-	// default TLS handshake timeout, in seconds.
-	tlsHandshakeTimeoutSeconds = 60
+	// default TLS handshake timeout, in seconds. The gateway can take a
+	// while to finish a handshake when another session for the same account
+	// is still being torn down, so allow more than the upstream 60s default.
+	tlsHandshakeTimeoutSeconds = 120
 
 	// ErrCannotHandshake is the generic error we return when we cannot complete a handshake.
 	ErrCannotHandshake = errors.New("openvpn handshake error")

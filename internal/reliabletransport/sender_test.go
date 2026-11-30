@@ -65,14 +65,7 @@ func Test_reliableSender_TryInsertOutgoingPacket(t *testing.T) {
 		{
 			name: "insert on full array",
 			fields: fields{
-				inFlight: inflightSequence([]*inFlightPacket{
-					{packet: &model.Packet{ID: 1}},
-					{packet: &model.Packet{ID: 2}},
-					{packet: &model.Packet{ID: 3}},
-					{packet: &model.Packet{ID: 4}},
-					{packet: &model.Packet{ID: 5}},
-					{packet: &model.Packet{ID: 6}},
-				}),
+				inFlight: makeInflight(RELIABLE_SEND_BUFFER_SIZE),
 			},
 			args: args{
 				p: &model.Packet{ID: 7},
@@ -82,13 +75,7 @@ func Test_reliableSender_TryInsertOutgoingPacket(t *testing.T) {
 		{
 			name: "insert on almost full array",
 			fields: fields{
-				inFlight: inflightSequence([]*inFlightPacket{
-					{packet: &model.Packet{ID: 1}},
-					{packet: &model.Packet{ID: 2}},
-					{packet: &model.Packet{ID: 3}},
-					{packet: &model.Packet{ID: 4}},
-					{packet: &model.Packet{ID: 5}},
-				}),
+				inFlight: makeInflight(RELIABLE_SEND_BUFFER_SIZE - 1),
 			},
 			args: args{
 				p: &model.Packet{ID: 6},
@@ -648,4 +635,12 @@ func Test_ackSet_nextToACK_empties_set(t *testing.T) {
 	if got := acks.nextToACK(); !reflect.DeepEqual(got, want3) {
 		t.Errorf("ackSet.nextToACK() = %v, want %v", got, want3)
 	}
+}
+
+func makeInflight(n int) inflightSequence {
+	out := make(inflightSequence, 0, n)
+	for i := 1; i <= n; i++ {
+		out = append(out, &inFlightPacket{packet: &model.Packet{ID: model.PacketID(i)}})
+	}
+	return out
 }
