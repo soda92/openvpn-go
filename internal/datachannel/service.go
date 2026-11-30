@@ -5,9 +5,9 @@ package datachannel
 //
 
 import (
-	"encoding/hex"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/soda92/openvpn-go/internal/model"
 	"github.com/soda92/openvpn-go/internal/session"
@@ -69,6 +69,7 @@ func (s *Service) StartWorkers(
 		muxerToData:          s.MuxerToData,
 		sessionManager:       sessionManager,
 		tunToData:            s.TUNToData,
+		keepalive:            make(chan []byte, 1),
 		workersManager:       workersManager,
 	}
 
@@ -77,6 +78,7 @@ func (s *Service) StartWorkers(
 	workersManager.StartWorker(ws.moveUpWorker)
 	workersManager.StartWorker(func() { ws.moveDownWorker(firstKeyReady) })
 	workersManager.StartWorker(func() { ws.keyWorker(firstKeyReady) })
+	workersManager.StartWorker(func() { ws.keepaliveWorker(firstKeyReady) })
 }
 
 // workersState contains the data channel state.
@@ -89,6 +91,7 @@ type workersState struct {
 	muxerToData          <-chan *model.Packet
 	sessionManager       *session.Manager
 	tunToData            <-chan []byte
+	keepalive            chan []byte
 	workersManager       *workers.Manager
 }
 
@@ -115,6 +118,21 @@ func (ws *workersState) moveDownWorker(firstKeyReady <-chan any) {
 					continue
 				}
 
+				select {
+				case ws.dataOrControlToMuxer <- packet:
+				case <-ws.workersManager.ShouldShutdown():
+					return
+				}
+
+			case payload := <-ws.keepalive:
+				// Keepalive pings are data-channel packets with a 16-byte
+				// payload. Sending one keeps the server's ping-restart timer
+				// alive and refreshes NAT mappings.
+				packet, err := ws.dataChannel.writePacket(payload)
+				if err != nil {
+					ws.logger.Warnf("error encrypting keepalive: %v", err)
+					continue
+				}
 				select {
 				case ws.dataOrControlToMuxer <- packet:
 				case <-ws.workersManager.ShouldShutdown():
@@ -154,9 +172,12 @@ func (ws *workersState) moveUpWorker() {
 			}
 
 			if len(decrypted) == 16 {
-				// TODO: should reply to this keepalive ping
-				// "2a 18 7b f3 64 1e b4 cb  07 ed 2d 0a 98 1f c7 48"
-				fmt.Println(hex.Dump(decrypted))
+				// OpenVPN keepalive ping: echo the payload back so the server
+				// sees traffic and does not hit ping-restart.
+				select {
+				case ws.keepalive <- append([]byte(nil), decrypted...):
+				default:
+				}
 				continue
 			}
 
@@ -197,6 +218,46 @@ func (ws *workersState) keyWorker(firstKeyReady chan<- any) {
 				close(firstKeyReady)
 			})
 
+		case <-ws.workersManager.ShouldShutdown():
+			return
+		}
+	}
+}
+
+const openVPNPingPayload = "\x2a\x18\x7b\xf3\x64\x1e\xb4\xcb\x07\xed\x2d\x0a\x98\x1f\xc7\x48"
+
+// keepaliveWorker sends a data-channel ping at the interval pushed by the
+// server (PING_REPLY "ping N"). Without it the server's ping-restart drops the
+// session even though the control channel still looks connected.
+func (ws *workersState) keepaliveWorker(firstKeyReady <-chan any) {
+	workerName := serviceName + ":keepaliveWorker"
+	defer func() {
+		ws.workersManager.OnWorkerDone(workerName)
+		ws.workersManager.StartShutdown()
+	}()
+
+	select {
+	case <-firstKeyReady:
+	case <-ws.workersManager.ShouldShutdown():
+		return
+	}
+	interval := ws.sessionManager.TunnelInfo().Ping
+	if interval <= 0 {
+		ws.logger.Debugf("%s: server did not push ping; keepalive disabled", workerName)
+		select {
+		case <-ws.workersManager.ShouldShutdown():
+		}
+		return
+	}
+	ticker := time.NewTicker(time.Duration(interval) * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			select {
+			case ws.keepalive <- []byte(openVPNPingPayload):
+			default:
+			}
 		case <-ws.workersManager.ShouldShutdown():
 			return
 		}

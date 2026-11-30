@@ -49,6 +49,8 @@ func Test_NewTunnelInfoFromRemoteOptionsString(t *testing.T) {
 					"route":         [][]string{{"172.20.75.0", "255.255.255.0"}, {"10.0.0.0", "255.0.0.0"}},
 					"dhcp-option":   [][]string{{"DNS", "1.1.1.1"}, {"DNS", "8.8.8.8"}},
 					"cipher":        [][]string{{"AES-256-GCM"}},
+					"ping":          [][]string{{"10"}},
+					"ping-restart":  [][]string{{"120"}},
 				},
 			},
 			want: &model.TunnelInfo{
@@ -59,8 +61,10 @@ func Test_NewTunnelInfoFromRemoteOptionsString(t *testing.T) {
 					{IP: net.IPv4(172, 20, 75, 0), Mask: net.CIDRMask(24, 32)},
 					{IP: net.IPv4(10, 0, 0, 0), Mask: net.CIDRMask(8, 32)},
 				},
-				DNS:    []net.IP{net.IPv4(1, 1, 1, 1), net.IPv4(8, 8, 8, 8)},
-				Cipher: "AES-256-GCM",
+				DNS:         []net.IP{net.IPv4(1, 1, 1, 1), net.IPv4(8, 8, 8, 8)},
+				Cipher:      "AES-256-GCM",
+				Ping:        10,
+				PingRestart: 120,
 			},
 		},
 		{

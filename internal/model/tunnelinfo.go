@@ -30,4 +30,9 @@ type TunnelInfo struct {
 
 	// Cipher is the data-channel cipher negotiated by NCP.
 	Cipher string
+
+	// Ping is the pushed keepalive interval in seconds (0 when not pushed).
+	Ping int
+	// PingRestart is the pushed "restart after no traffic" interval in seconds.
+	PingRestart int
 }

@@ -168,6 +168,16 @@ func newTunnelInfoFromPushedOptions(opts remoteOptions) *model.TunnelInfo {
 	if c := opts["cipher"]; len(c) >= 1 && len(c[0]) >= 1 {
 		t.Cipher = c[0][0]
 	}
+	if p := opts["ping"]; len(p) >= 1 && len(p[0]) >= 1 {
+		if n, err := strconv.Atoi(p[0][0]); err == nil {
+			t.Ping = n
+		}
+	}
+	if p := opts["ping-restart"]; len(p) >= 1 && len(p[0]) >= 1 {
+		if n, err := strconv.Atoi(p[0][0]); err == nil {
+			t.PingRestart = n
+		}
+	}
 	for _, route := range opts["route"] {
 		if len(route) < 2 {
 			continue
