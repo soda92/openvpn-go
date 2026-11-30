@@ -51,36 +51,52 @@ func StartTUN(ctx context.Context, conn networkio.FramingConn, config *config.Co
 	tlsTimeout := time.NewTimer(time.Duration(tlsHandshakeTimeoutSeconds) * time.Second)
 	defer tlsTimeout.Stop()
 
+	// Report progress while waiting: a handshake can wedge before the first
+	// TLS record is written, and the state tells us where.
+	progress := time.NewTicker(15 * time.Second)
+	defer progress.Stop()
+	startedAt := time.Now()
+
 	// Await for the signal from the session manager to tell us we're ready to start accepting data.
 	// In practice, this means that we already have a valid TunnelInfo at this point
 	// (i.e., three way handshake has completed, and we have valid keys).
 
-	select {
-	case <-sessionManager.Ready:
-		return tunnel, nil
-	case failure := <-sessionManager.Failure:
-		err := fmt.Errorf("%w: %s", ErrCannotHandshake, failure)
-		defer func() {
-			config.Logger().Warn(err.Error())
-			tunnel.Close()
-		}()
-		return nil, err
-	case <-tlsTimeout.C:
-		err := fmt.Errorf("%w: %s", ErrCannotHandshake, "tls timeout")
-		defer func() {
-			config.Logger().Warn(err.Error())
-			tunnel.Close()
-		}()
-		return nil, err
-	case <-ctx.Done():
-		err := fmt.Errorf("%w: %w", ErrCannotHandshake, ctx.Err())
-		defer func() {
-			config.Logger().Warn(err.Error())
-			tunnel.Close()
-		}()
-		return nil, err
+	for {
+		select {
+		case <-sessionManager.Ready:
+			return tunnel, nil
+		case failure := <-sessionManager.Failure:
+			err := fmt.Errorf("%w: %s", ErrCannotHandshake, failure)
+			defer func() {
+				config.Logger().Warn(err.Error())
+				tunnel.Close()
+			}()
+			return nil, err
+		case <-tlsTimeout.C:
+			err := fmt.Errorf("%w: %s", ErrCannotHandshake, "tls timeout")
+			defer func() {
+				config.Logger().Warn(err.Error())
+				tunnel.Close()
+			}()
+			return nil, err
+		case <-progress.C:
+			config.Logger().Infof("openvpn: still negotiating: state=%s after %s",
+				sessionManager.NegotiationState(), time.Since(startedAt).Round(time.Second))
+		case <-ctx.Done():
+			err := fmt.Errorf("%w: %w", ErrCannotHandshake, ctx.Err())
+			defer func() {
+				config.Logger().Warn(err.Error())
+				tunnel.Close()
+			}()
+			return nil, err
+		}
 	}
 }
+
+// occExitPacket is the OCC_EXIT data-channel message (occ_magic + opcode 6).
+// The server frees the client instance on receipt instead of waiting for
+// ping-restart, which matters for single-session accounts that reconnect.
+const occExitPacket = "\x28\x7f\x34\x6b\xd4\xef\x7a\x81\x2d\x56\xb8\xd3\xaf\xc5\x45\x9c\x06"
 
 // TUN allows to use channels to read and write. It also OWNS the underlying connection.
 // TUN implements net.Conn
@@ -163,6 +179,18 @@ func (t *TUN) Close() error {
 		t.whenDoneFn()
 	})
 	return nil
+}
+
+// SendExit tells the server we are leaving (OCC_EXIT) and gives it a moment to
+// process it. Best effort: a broken tunnel may have no working data plane.
+func (t *TUN) SendExit() {
+	if t.session.NegotiationState() < model.S_ACTIVE {
+		return
+	}
+	if _, err := t.Write([]byte(occExitPacket)); err != nil {
+		return
+	}
+	time.Sleep(150 * time.Millisecond)
 }
 
 // Read implements net.Conn
