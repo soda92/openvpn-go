@@ -72,6 +72,17 @@ fmt.Println(dev.Routes(), dev.DNS())
 bare (credentials are supplied through `OpenVPNOptions`). The gateway
 negotiates AES-256-GCM through NCP; set `Cipher` accordingly.
 
+### Local demo server
+
+`examples/local-openvpn-server/` provides a self-contained OpenVPN C server,
+raw HTTP target and two-client fixture for local protocol experiments (no real
+gateway required):
+
+```sh
+cd examples/local-openvpn-server
+./run.sh demo
+```
+
 ### Probe
 
 `cmd/ovpn-probe` connects with a profile and optionally sends one ICMP echo:
