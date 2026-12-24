@@ -92,7 +92,7 @@ go run ./cmd/ovpn-probe \
   -config /path/to/sslvpn-inline.ovpn \
   -auth /path/to/auth.txt \
   -cipher AES-256-GCM \
-  -ping 172.20.75.1
+  -ping 203.0.113.1
 ```
 
 Add `-debug` for packet-level logs.

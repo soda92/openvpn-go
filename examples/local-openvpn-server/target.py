@@ -3,7 +3,7 @@
 
 Logs every accepted TCP connection and raw HTTP request bytes as JSON lines so
 the control-plane test can compare OpenVPN C/curl vs openpvn-go requests
-byte-for-byte. Returns a fixed 302 response similar to the hospital target.
+byte-for-byte. Returns a fixed 302 response.
 """
 from __future__ import annotations
 

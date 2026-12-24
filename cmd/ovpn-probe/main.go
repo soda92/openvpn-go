@@ -23,7 +23,7 @@ func main() {
 	cfgPath := flag.String("config", "", "path to an .ovpn profile")
 	authPath := flag.String("auth", "", "path to a username/password file")
 	cipher := flag.String("cipher", "AES-256-GCM", "data channel cipher")
-	ping := flag.String("ping", "172.20.75.1", "destination for one ICMP echo (empty to skip)")
+	ping := flag.String("ping", "203.0.113.1", "destination for one ICMP echo (empty to skip)")
 	flag.Parse()
 	if *debug {
 		log.SetLevel(log.DebugLevel)

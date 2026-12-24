@@ -21,7 +21,7 @@ import (
 func main() {
 	cfgPath := flag.String("config", "", "path to an .ovpn profile")
 	authPath := flag.String("auth", "", "path to a username/password file")
-	dst := flag.String("dst", "172.31.68.182:8080", "TCP destination")
+	dst := flag.String("dst", "203.0.113.20:8080", "TCP destination")
 	flag.Parse()
 	log.SetLevel(log.WarnLevel)
 	opts, err := config.ReadConfigFile(*cfgPath)

@@ -6,10 +6,10 @@ evidence rather than guesses. Both take a profile and a plain
 `username\npassword` file:
 
 ```bash
-go run ./cmd/ovpn-sit -config ~/.config/vpngui/openvpn/<id>.ovpn \
+go run ./cmd/ovpn-sit -config ~/openvpn/<id>.ovpn \
     -auth /tmp/auth.txt -seconds 150
-go run ./cmd/ovpn-tcp -config ~/.config/vpngui/openvpn/<id>.ovpn \
-    -auth /tmp/auth.txt -dst 172.31.68.182:8080
+go run ./cmd/ovpn-tcp -config ~/openvpn/<id>.ovpn \
+    -auth /tmp/auth.txt -dst 203.0.113.20:8080
 ```
 
 - `ovpn-sit` stays connected and logs every decrypted inbound packet plus how

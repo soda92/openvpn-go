@@ -37,7 +37,7 @@ Useful environment variables:
 - `KEEP_LOGS=1` keep generated client/server configs, logs, and target request log
 - `TARGET_FORBID="Connection: close,Accept-Encoding: gzip"` make the target return
   `400` if a request contains those lowercase substrings (simulates a strict server
-  restriction used in the blog post's `vpnc` regression test)
+  restriction used in the forward-proxy regression demo)
 - `PROBE_COUNT`, `PROBE_INTERVAL`, `PROBE_TIMEOUT` adjust probe behavior
 - `LOCAL_BASE` change the state directory (default `/tmp/openvpn-local-env`)
 

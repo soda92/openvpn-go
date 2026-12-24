@@ -9,7 +9,7 @@ The script summarizes per-client-port flows captured on the client side:
 
 Usage:
   inspect-pcap.py FILE.pcap [FILE.pcap ...]
-  inspect-pcap.py --full /tmp/openvpn-trials/T13-tlsgo-215.pcap
+  inspect-pcap.py --full /tmp/openvpn-local-env/client.pcap
   inspect-pcap.py --flow 49979 FILE.pcap
 """
 import argparse
