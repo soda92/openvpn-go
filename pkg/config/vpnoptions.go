@@ -38,6 +38,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/soda92/openvpn-go/internal/runtimex"
@@ -122,6 +123,16 @@ type OpenVPNOptions struct {
 	// is unset (bidirectional), or 0/1 as configured.
 	TLSKey          []byte
 	TLSKeyDirection int
+
+	// RenegSec is the configured --reneg-sec value (-1 when unset). Zero
+	// disables data-channel renegotiation. It is parsed for future key-rotation
+	// support; the current client only activates key-id 0.
+	RenegSec int
+
+	// ExplicitExitNotify is the configured --explicit-exit-notify value in
+	// seconds (0 when disabled). Peer-info/control-channel EXIT support is not
+	// advertised yet, but clean close sends data-channel OCC_EXIT.
+	ExplicitExitNotify int
 
 	// Below are options that do not conform strictly to the OpenVPN configuration format, but still can
 	// be understood by us in a configuration file:
@@ -380,6 +391,37 @@ func parseProxyOBFS4(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
 	return o, nil
 }
 
+// parseRenegSec parses --reneg-sec. The value is stored for future key
+// renegotiation support.
+func parseRenegSec(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
+	if len(p) != 1 {
+		return o, fmt.Errorf("%w: reneg-sec expects one argument", ErrBadConfig)
+	}
+	n, err := strconv.Atoi(p[0])
+	if err != nil || n < 0 {
+		return o, fmt.Errorf("%w: invalid reneg-sec %q", ErrBadConfig, p[0])
+	}
+	o.RenegSec = n
+	return o, nil
+}
+
+// parseExplicitExitNotify parses --explicit-exit-notify [seconds].
+func parseExplicitExitNotify(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
+	if len(p) > 1 {
+		return o, fmt.Errorf("%w: explicit-exit-notify expects zero or one argument", ErrBadConfig)
+	}
+	n := 1
+	if len(p) == 1 {
+		v, err := strconv.Atoi(p[0])
+		if err != nil || v < 0 {
+			return o, fmt.Errorf("%w: invalid explicit-exit-notify %q", ErrBadConfig, p[0])
+		}
+		n = v
+	}
+	o.ExplicitExitNotify = n
+	return o, nil
+}
+
 // parseKeyDirection reads the tls-auth key direction (0, 1, or unset).
 func parseKeyDirection(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
 	if len(p) != 1 {
@@ -441,15 +483,17 @@ func ParseStaticKey(data []byte) ([]byte, error) {
 }
 
 var pMap = map[string]interface{}{
-	"proto":           parseProto,
-	"remote":          parseRemote,
-	"cipher":          parseCipher,
-	"auth":            parseAuth,
-	"compress":        parseCompress,
-	"comp-lzo":        parseCompLZO,
-	"proxy-obfs4":     parseProxyOBFS4,
-	"tls-version-max": parseTLSVerMax, // this is currently ignored because of uTLS
-	"key-direction":   parseKeyDirection,
+	"proto":                parseProto,
+	"remote":               parseRemote,
+	"cipher":               parseCipher,
+	"auth":                 parseAuth,
+	"compress":             parseCompress,
+	"comp-lzo":             parseCompLZO,
+	"proxy-obfs4":          parseProxyOBFS4,
+	"tls-version-max":      parseTLSVerMax, // this is currently ignored because of uTLS
+	"key-direction":        parseKeyDirection,
+	"reneg-sec":            parseRenegSec,
+	"explicit-exit-notify": parseExplicitExitNotify,
 }
 
 var pMapDir = map[string]interface{}{
@@ -462,7 +506,7 @@ var pMapDir = map[string]interface{}{
 
 func parseOption(opt *OpenVPNOptions, dir, key string, p []string, lineno int) (*OpenVPNOptions, error) {
 	switch key {
-	case "proto", "remote", "cipher", "auth", "compress", "comp-lzo", "tls-version-max", "proxy-obfs4", "key-direction":
+	case "proto", "remote", "cipher", "auth", "compress", "comp-lzo", "tls-version-max", "proxy-obfs4", "key-direction", "reneg-sec", "explicit-exit-notify":
 		fn := pMap[key].(func([]string, *OpenVPNOptions) (*OpenVPNOptions, error))
 		if updatedOpt, e := fn(p, opt); e != nil {
 			return updatedOpt, e
@@ -501,6 +545,7 @@ func getOptionsFromLines(lines []string, dir string) (*OpenVPNOptions, error) {
 		ProxyOBFS4: "",
 
 		TLSKeyDirection: -1,
+		RenegSec:        -1,
 	}
 
 	// tag and inlineBuf are used to parse inline files.

@@ -47,7 +47,8 @@ func TestDataChannelStateReplayWindow(t *testing.T) {
 
 	// Legacy direct remotePacketID initialization behaves like the highest
 	// already seen packet.
-	legacy := &dataChannelState{remotePacketID: 0x42}
+	legacy := &dataChannelState{}
+	legacy.SetRemotePacketID(0x42)
 	if err := legacy.AcceptRemotePacketID(0x43); err != nil {
 		t.Fatalf("next packet after legacy state rejected: %v", err)
 	}

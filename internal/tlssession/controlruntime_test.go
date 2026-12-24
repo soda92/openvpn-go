@@ -21,32 +21,6 @@ func TestExtractControlCommands(t *testing.T) {
 	}
 }
 
-func TestClassifyServerControlMessage(t *testing.T) {
-	cases := []struct {
-		msg  string
-		want serverControlAction
-	}{
-		{"AUTH_FAILED", serverControlAuthFailed},
-		{"AUTH_FAILED,TEMP", serverControlAuthFailed},
-		{"RESTART", serverControlReconnect},
-		{"RESTART,[N]", serverControlReconnect},
-		{"EXIT", serverControlReconnect},
-		{"HALT", serverControlHalt},
-		{"PUSH_UPDATE route 10.0.0.0 255.0.0.0", serverControlPush},
-		{"PUSH_REMOVE route 10.0.0.0", serverControlPush},
-		{"INFO,hello", serverControlInfo},
-		{"INFO_PRE,hello", serverControlInfo},
-		{"AUTH_PENDING,timeout 10", serverControlInfo},
-		{"CR_RESPONSE,abc", serverControlInfo},
-		{"SOMETHING_ELSE", serverControlUnknown},
-	}
-	for _, tc := range cases {
-		if got := classifyServerControlMessage(tc.msg); got != tc.want {
-			t.Errorf("classify(%q) = %v, want %v", tc.msg, got, tc.want)
-		}
-	}
-}
-
 func TestHandleServerControlMessageAbortsSession(t *testing.T) {
 	cases := []struct {
 		name       string

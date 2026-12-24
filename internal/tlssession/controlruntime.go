@@ -2,48 +2,10 @@ package tlssession
 
 import (
 	"bytes"
-	"fmt"
 	"net"
-	"strings"
+
+	pubprotocol "github.com/soda92/openvpn-go/pkg/protocol"
 )
-
-// serverControlAction describes how the client should react to a
-// post-handshake control-channel command delivered inside the TLS session.
-type serverControlAction int
-
-const (
-	serverControlUnknown serverControlAction = iota
-	serverControlInfo
-	serverControlPush
-	serverControlAuthFailed
-	serverControlReconnect
-	serverControlHalt
-)
-
-// classifyServerControlMessage mirrors the command dispatch in OpenVPN C's
-// parse_incoming_control_channel_command() (src/openvpn/forward.c).
-func classifyServerControlMessage(msg string) serverControlAction {
-	switch {
-	case strings.HasPrefix(msg, "AUTH_FAILED"):
-		return serverControlAuthFailed
-	case strings.HasPrefix(msg, "PUSH_"):
-		return serverControlPush
-	case strings.HasPrefix(msg, "RESTART"):
-		return serverControlReconnect
-	case strings.HasPrefix(msg, "HALT"):
-		return serverControlHalt
-	case strings.HasPrefix(msg, "INFO_PRE"), strings.HasPrefix(msg, "INFO"):
-		return serverControlInfo
-	case strings.HasPrefix(msg, "CR_RESPONSE"):
-		return serverControlInfo
-	case strings.HasPrefix(msg, "AUTH_PENDING"):
-		return serverControlInfo
-	case strings.HasPrefix(msg, "EXIT"):
-		return serverControlReconnect
-	default:
-		return serverControlUnknown
-	}
-}
 
 // extractControlCommands splits a decrypted TLS control-channel byte stream
 // into NUL-terminated command strings. OpenVPN sends each command with a
@@ -77,7 +39,7 @@ func (ws *workersState) readControlMessages(tlsConn net.Conn) {
 			active := ws.tlsConn == tlsConn
 			ws.connMu.Unlock()
 			if active {
-				ws.abortSession(fmt.Errorf("control channel closed: %w", err))
+				ws.abortSession(pubprotocol.NewControlClosedError(err))
 			}
 			return
 		}
@@ -97,22 +59,51 @@ func (ws *workersState) readControlMessages(tlsConn net.Conn) {
 	}
 }
 
+func (ws *workersState) controlCommands() *pubprotocol.ControlDispatcher {
+	ws.controlOnce.Do(func() {
+		d := pubprotocol.NewControlDispatcher()
+		d.Register(pubprotocol.ControlAuthFailed, func(cmd pubprotocol.ControlCommand) error {
+			return pubprotocol.NewAuthFailedError(cmd.Raw)
+		})
+		d.Register(pubprotocol.ControlRestart, func(cmd pubprotocol.ControlCommand) error {
+			return pubprotocol.NewServerRestartError(cmd.Raw)
+		})
+		d.Register(pubprotocol.ControlExit, func(cmd pubprotocol.ControlCommand) error {
+			return pubprotocol.NewServerRestartError(cmd.Raw)
+		})
+		d.Register(pubprotocol.ControlHalt, func(cmd pubprotocol.ControlCommand) error {
+			return pubprotocol.NewServerHaltError(cmd.Raw)
+		})
+		logPush := func(cmd pubprotocol.ControlCommand) error {
+			// PUSH_UPDATE/PUSH_REMOVE live route/DNS changes are not applied to
+			// an existing TUN device yet; keep them visible in logs for now.
+			ws.logger.Infof("server control: %s", cmd.Raw)
+			return nil
+		}
+		d.Register(pubprotocol.ControlPushReply, logPush)
+		d.Register(pubprotocol.ControlPushUpdate, logPush)
+		d.Register(pubprotocol.ControlPushRemove, logPush)
+		logInfo := func(cmd pubprotocol.ControlCommand) error {
+			ws.logger.Infof("server control: %s", cmd.Raw)
+			return nil
+		}
+		d.Register(pubprotocol.ControlInfo, logInfo)
+		d.Register(pubprotocol.ControlInfoPre, logInfo)
+		d.Register(pubprotocol.ControlAuthPending, logInfo)
+		d.Register(pubprotocol.ControlCRResponse, logInfo)
+		d.RegisterFallback(func(cmd pubprotocol.ControlCommand) error {
+			ws.logger.Warnf("unknown server control message: %s", cmd.Raw)
+			return nil
+		})
+		ws.controlDispatcher = d
+	})
+	return ws.controlDispatcher
+}
+
 func (ws *workersState) handleServerControlMessage(msg string) {
-	switch classifyServerControlMessage(msg) {
-	case serverControlAuthFailed:
-		ws.abortSession(fmt.Errorf("authentication failed: %s", msg))
-	case serverControlReconnect:
-		ws.abortSession(fmt.Errorf("server requested reconnect: %s", msg))
-	case serverControlHalt:
-		ws.abortSession(fmt.Errorf("server pushed halt: %s", msg))
-	case serverControlPush:
-		// PUSH_REPLY/UPDATE/REMOVE is logged. PUSH_UPDATE/PUSH_REMOVE live
-		// route/DNS changes are not applied to an existing TUN device yet.
-		ws.logger.Infof("server control: %s", msg)
-	case serverControlInfo:
-		ws.logger.Infof("server control: %s", msg)
-	default:
-		ws.logger.Warnf("unknown server control message: %s", msg)
+	cmd := pubprotocol.ParseControlCommand(msg)
+	if err := ws.controlCommands().Dispatch(cmd); err != nil {
+		ws.abortSession(err)
 	}
 }
 

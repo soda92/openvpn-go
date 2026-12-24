@@ -10,13 +10,14 @@ import (
 
 	"github.com/soda92/openvpn-go/internal/model"
 	"github.com/soda92/openvpn-go/internal/optional"
+	protocol "github.com/soda92/openvpn-go/internal/protocol"
 	"github.com/soda92/openvpn-go/internal/runtimex"
 	"github.com/soda92/openvpn-go/pkg/config"
 )
 
 var (
 	// ErrExpiredKey is the error we raise when we have an expired key.
-	ErrExpiredKey = errors.New("expired key")
+	ErrExpiredKey = protocol.ErrExpiredKey
 
 	// ErrNoRemoteSessionID indicates we are missing the remote session ID.
 	ErrNoRemoteSessionID = errors.New("missing remote session ID")
@@ -25,14 +26,12 @@ var (
 // Manager manages the session. The zero value is invalid. Please, construct
 // using [NewManager]. This struct is concurrency safe.
 type Manager struct {
-	keyID                uint8
 	keys                 []*DataChannelKey
 	localControlPacketID model.PacketID
-	localDataPacketID    model.PacketID
 	localSessionID       model.SessionID
 	logger               model.Logger
 	mu                   sync.Mutex
-	negState             model.NegotiationState
+	state                *protocol.Session
 	remoteSessionID      optional.Value[model.SessionID]
 	tunnelInfo           model.TunnelInfo
 	tracer               model.HandshakeTracer
@@ -49,21 +48,16 @@ type Manager struct {
 func NewManager(config *config.Config) (*Manager, error) {
 	key0 := &DataChannelKey{}
 	sessionManager := &Manager{
-		keyID: 0,
-		keys:  []*DataChannelKey{key0},
+		keys: []*DataChannelKey{key0},
 		// localControlPacketID should be initialized to 1 because we handle hard-reset as special cases
 		localControlPacketID: 1,
 		localSessionID:       [8]byte{},
 		logger:               config.Logger(),
 		mu:                   sync.Mutex{},
-		negState:             0,
+		state:                protocol.NewSession(),
 		remoteSessionID:      optional.None[model.SessionID](),
 		tunnelInfo:           model.TunnelInfo{},
 		tracer:               config.Tracer(),
-
-		// empirically, it seems that the reference OpenVPN server misbehaves if we initialize
-		// the data packet ID counter to zero.
-		localDataPacketID: 1,
 
 		Ready:   make(chan any),
 		Failure: make(chan error),
@@ -124,7 +118,7 @@ func (m *Manager) NewACKForPacketIDs(ids []model.PacketID) (*model.Packet, error
 	}
 	p := &model.Packet{
 		Opcode:          model.P_ACK_V1,
-		KeyID:           m.keyID,
+		KeyID:           m.state.ActiveKeyID(),
 		PeerID:          [3]byte{},
 		LocalSessionID:  m.localSessionID,
 		ACKs:            ids,
@@ -141,7 +135,7 @@ func (m *Manager) NewPacket(opcode model.Opcode, payload []byte) (*model.Packet,
 	m.mu.Lock()
 	packet := model.NewPacket(
 		opcode,
-		m.keyID,
+		m.state.ActiveKeyID(),
 		payload,
 	)
 	copy(packet.LocalSessionID[:], m.localSessionID[:])
@@ -149,7 +143,7 @@ func (m *Manager) NewPacket(opcode model.Opcode, payload []byte) (*model.Packet,
 		if opcode.IsControl() {
 			return m.localControlPacketIDLocked()
 		}
-		return m.localDataPacketIDLocked()
+		return m.state.NextDataPacketID()
 	}()
 	if err != nil {
 		return nil, err
@@ -168,7 +162,7 @@ func (m *Manager) NewPacket(opcode model.Opcode, payload []byte) (*model.Packet,
 func (m *Manager) NewHardResetPacket() *model.Packet {
 	packet := model.NewPacket(
 		model.P_CONTROL_HARD_RESET_CLIENT_V2,
-		m.keyID,
+		m.state.ActiveKeyID(),
 		[]byte{},
 	)
 
@@ -178,24 +172,10 @@ func (m *Manager) NewHardResetPacket() *model.Packet {
 	return packet
 }
 
-// LocalDataPacketID returns an unique Packet ID for the Data Channel. It
-// increments the counter for the local data packet ID.
+// LocalDataPacketID returns an unique Packet ID for the active data-channel
+// key epoch. It increments the per-epoch counter and refuses to wrap.
 func (m *Manager) LocalDataPacketID() (model.PacketID, error) {
-	defer m.mu.Unlock()
-	m.mu.Lock()
-	return m.localDataPacketIDLocked()
-}
-
-// localDataPacketIDLocked returns an unique Packet ID for the Data Channel. It
-// increments the counter for the local data packet ID.
-func (m *Manager) localDataPacketIDLocked() (model.PacketID, error) {
-	pid := m.localDataPacketID
-	if pid == math.MaxUint32 {
-		// we reached the max packetID, increment will overflow
-		return 0, ErrExpiredKey
-	}
-	m.localDataPacketID++
-	return pid, nil
+	return m.state.NextDataPacketID()
 }
 
 // localControlPacketIDLocked returns an unique Packet ID for the Control Channel. It
@@ -212,18 +192,16 @@ func (m *Manager) localControlPacketIDLocked() (model.PacketID, error) {
 
 // NegotiationState returns the state of the negotiation.
 func (m *Manager) NegotiationState() model.NegotiationState {
-	defer m.mu.Unlock()
-	m.mu.Lock()
-	return m.negState
+	return m.state.NegotiationState()
 }
 
 // SetNegotiationState sets the state of the negotiation.
 func (m *Manager) SetNegotiationState(sns model.NegotiationState) {
-	defer m.mu.Unlock()
 	m.mu.Lock()
-	m.logger.Infof("[@] %s -> %s", m.negState, sns)
+	prev := m.state.SetNegotiationState(sns)
+	m.logger.Infof("[@] %s -> %s", prev, sns)
 	m.tracer.OnStateChange(sns)
-	m.negState = sns
+	m.mu.Unlock()
 	if sns == model.S_GENERATED_KEYS {
 		m.Ready <- true
 	}
@@ -233,10 +211,11 @@ func (m *Manager) SetNegotiationState(sns model.NegotiationState) {
 func (m *Manager) ActiveKey() (*DataChannelKey, error) {
 	defer m.mu.Unlock()
 	m.mu.Lock()
-	if len(m.keys) > math.MaxUint8 || m.keyID >= uint8(len(m.keys)) {
+	keyID := m.state.ActiveKeyID()
+	if len(m.keys) > math.MaxUint8 || keyID >= uint8(len(m.keys)) {
 		return nil, fmt.Errorf("%w: %s", ErrDataChannelKey, "no such key id")
 	}
-	dck := m.keys[m.keyID]
+	dck := m.keys[keyID]
 	return dck, nil
 }
 
@@ -250,9 +229,13 @@ func (m *Manager) SetRemoteSessionID(remoteSessionID model.SessionID) {
 
 // CurrentKeyID returns the key ID currently in use.
 func (m *Manager) CurrentKeyID() uint8 {
-	defer m.mu.Unlock()
-	m.mu.Lock()
-	return m.keyID
+	return m.state.ActiveKeyID()
+}
+
+// ProtocolSession exposes the pure protocol state machine for key epoch and
+// future renegotiation wiring.
+func (m *Manager) ProtocolSession() *protocol.Session {
+	return m.state
 }
 
 // InitTunnelInfo initializes TunnelInfo from data obtained from the auth response.

@@ -12,6 +12,7 @@ import (
 	"github.com/soda92/openvpn-go/internal/session"
 	"github.com/soda92/openvpn-go/internal/workers"
 	"github.com/soda92/openvpn-go/pkg/config"
+	pubprotocol "github.com/soda92/openvpn-go/pkg/protocol"
 
 	tls "github.com/refraction-networking/utls"
 )
@@ -67,6 +68,7 @@ func (svc *Service) StartWorkers(
 		sessionManager: sessionManager,
 		workersManager: workersManager,
 		onFatal:        svc.OnFatal,
+		capabilities:   config.Capabilities(),
 	}
 	workersManager.StartWorker(ws.worker)
 }
@@ -82,11 +84,14 @@ type workersState struct {
 	sessionManager *session.Manager
 	workersManager *workers.Manager
 	onFatal        func(error)
+	capabilities   pubprotocol.Capabilities
 
-	connMu    sync.Mutex
-	tlsConn   net.Conn
-	tlsBio    *tlsBio
-	fatalOnce sync.Once
+	connMu            sync.Mutex
+	tlsConn           net.Conn
+	tlsBio            *tlsBio
+	fatalOnce         sync.Once
+	controlOnce       sync.Once
+	controlDispatcher *pubprotocol.ControlDispatcher
 }
 
 type tlsAuthResult struct {
@@ -273,7 +278,7 @@ func (ws *workersState) doTLSAuth(conn net.Conn, config *tls.Config) (net.Conn, 
 // sendAuthRequestMessage sends the auth request message
 func (ws *workersState) sendAuthRequestMessage(tlsConn net.Conn, activeKey *session.DataChannelKey) error {
 	// this message is sending our options and asking the server to get AUTH
-	ctrlMsg, err := encodeClientControlMessageAsBytes(activeKey.Local(), ws.options)
+	ctrlMsg, err := encodeClientControlMessageAsBytesWithCapabilities(activeKey.Local(), ws.options, ws.capabilities)
 	if err != nil {
 		return err
 	}

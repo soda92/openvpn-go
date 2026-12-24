@@ -23,12 +23,19 @@ import (
 	"github.com/soda92/openvpn-go/internal/model"
 	"github.com/soda92/openvpn-go/internal/session"
 	"github.com/soda92/openvpn-go/pkg/config"
+	"github.com/soda92/openvpn-go/pkg/protocol"
 )
 
-// encodeClientControlMessage returns a byte array with the payload for a control channel packet.
+// encodeClientControlMessageAsBytes uses the default capabilities advertised to
+// the server. Kept for callers/tests that do not override capabilities.
+func encodeClientControlMessageAsBytes(k *session.KeySource, o *config.OpenVPNOptions) ([]byte, error) {
+	return encodeClientControlMessageAsBytesWithCapabilities(k, o, protocol.DefaultCapabilities())
+}
+
+// encodeClientControlMessageAsBytesWithCapabilities returns a byte array with the payload for a control channel packet.
 // This is the packet that the client sends to the server with the key
 // material, local options and credentials (if username+password authentication is used).
-func encodeClientControlMessageAsBytes(k *session.KeySource, o *config.OpenVPNOptions) ([]byte, error) {
+func encodeClientControlMessageAsBytesWithCapabilities(k *session.KeySource, o *config.OpenVPNOptions, capabilities protocol.Capabilities) ([]byte, error) {
 	opt, err := bytesx.EncodeOptionStringToBytes(o.ServerOptionsString())
 	if err != nil {
 		return nil, err
@@ -50,9 +57,7 @@ func encodeClientControlMessageAsBytes(k *session.KeySource, o *config.OpenVPNOp
 	out.Write(user)
 	out.Write(pass)
 
-	// we could send IV_PLAT too, but afaik declaring the platform does not
-	// make any difference for our purposes.
-	rawInfo := fmt.Sprintf("IV_VER=%s\nIV_PROTO=%s\n", ivVer, ivProto)
+	rawInfo := capabilities.PeerInfo(ivVer)
 	peerInfo, _ := bytesx.EncodeOptionStringToBytes(rawInfo)
 	out.Write(peerInfo)
 	return out.Bytes(), nil
@@ -62,7 +67,6 @@ func encodeClientControlMessageAsBytes(k *session.KeySource, o *config.OpenVPNOp
 var controlMessageHeader = []byte{0x00, 0x00, 0x00, 0x00}
 
 const ivVer = "2.5.5" // OpenVPN version compat that we declare to the server
-const ivProto = "2"   // IV_PROTO declared to the server. We need to be sure to enable the peer-id bit to use P_DATA_V2.
 
 // errMissingHeader indicates that we're missing the four-byte all-zero header.
 var errMissingHeader = errors.New("missing four-byte all-zero header")

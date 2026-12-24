@@ -6,6 +6,7 @@ import (
 	"github.com/apex/log"
 	"github.com/soda92/openvpn-go/internal/model"
 	"github.com/soda92/openvpn-go/internal/runtimex"
+	"github.com/soda92/openvpn-go/pkg/protocol"
 )
 
 // Config contains options to initialize the OpenVPN tunnel.
@@ -18,6 +19,9 @@ type Config struct {
 
 	// if a tracer is provided, it will be used to trace the openvpn handshake.
 	tracer model.HandshakeTracer
+
+	// capabilities controls IV_PROTO / peer-info advertisement.
+	capabilities protocol.Capabilities
 }
 
 // NewConfig returns a Config ready to intialize a vpn tunnel.
@@ -26,6 +30,7 @@ func NewConfig(options ...Option) *Config {
 		openvpnOptions: &OpenVPNOptions{},
 		logger:         log.Log,
 		tracer:         &model.DummyTracer{},
+		capabilities:   protocol.DefaultCapabilities(),
 	}
 	for _, opt := range options {
 		opt(cfg)
@@ -58,6 +63,18 @@ func WithHandshakeTracer(tracer model.HandshakeTracer) Option {
 // Tracer returns the handshake tracer.
 func (c *Config) Tracer() model.HandshakeTracer {
 	return c.tracer
+}
+
+// WithCapabilities overrides the protocol capabilities advertised to the server.
+func WithCapabilities(capabilities protocol.Capabilities) Option {
+	return func(config *Config) {
+		config.capabilities = capabilities
+	}
+}
+
+// Capabilities returns the configured protocol capabilities.
+func (c *Config) Capabilities() protocol.Capabilities {
+	return c.capabilities
 }
 
 // WithConfigFile configures OpenVPNOptions parsed from the given file.

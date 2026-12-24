@@ -1,11 +1,15 @@
 package datachannel
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/soda92/openvpn-go/pkg/protocol"
+)
 
 var (
 	errDataChannelKey = errors.New("bad key")
 	errBadCompression = errors.New("bad compression")
-	ErrReplayAttack   = errors.New("replay attack")
+	ErrReplayAttack   = protocol.ErrReplayAttack
 	ErrBadHMAC        = errors.New("bad hmac")
 	ErrInitError      = errors.New("improperly initialized")
 	ErrExpiredKey     = errors.New("key is expired")

@@ -8,7 +8,32 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/soda92/openvpn-go/internal/model"
+	"github.com/soda92/openvpn-go/internal/session"
+	"github.com/soda92/openvpn-go/pkg/config"
+	"github.com/soda92/openvpn-go/pkg/protocol"
 )
+
+func TestEncodeClientControlMessageCapabilities(t *testing.T) {
+	ks, err := session.NewKeySource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := protocol.DefaultCapabilities()
+	caps.RequestPush = true // IV_PROTO = 2 | 4 = 6
+	msg, err := encodeClientControlMessageAsBytesWithCapabilities(ks, &config.OpenVPNOptions{
+		Cipher:   "AES-256-GCM",
+		Auth:     "SHA1",
+		Proto:    config.ProtoUDP,
+		Username: "user",
+		Password: "pass",
+	}, caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(msg, []byte("IV_VER=2.5.5\nIV_PROTO=6\n")) {
+		t.Fatalf("peer info does not advertise configured capabilities: %x", msg)
+	}
+}
 
 func Test_NewTunnelInfoFromRemoteOptionsString(t *testing.T) {
 	type args struct {
