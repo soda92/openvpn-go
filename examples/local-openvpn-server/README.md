@@ -41,6 +41,17 @@ Useful environment variables:
 - `PROBE_COUNT`, `PROBE_INTERVAL`, `PROBE_TIMEOUT` adjust probe behavior
 - `LOCAL_BASE` change the state directory (default `/tmp/openvpn-local-env`)
 
+## Packet reading helper
+
+`inspect-pcap.py` summarizes client-side OpenVPN pcaps (control opcodes, `P_DATA_V2` peer-id / packet-id, 37-byte server keepalive, data packet lengths):
+
+```bash
+./inspect-pcap.py /tmp/openvpn-local-env/outer.pcap
+./inspect-pcap.py --full /tmp/openvpn-local-env/outer.pcap
+```
+
+For tcpdump/tshark one-liners used in the blog post, see the article link below.
+
 ## Relation to the blog post
 
 The blog post [OpenVPN 双会话数据面间歇停摆](https://soda-python.web.app/post/openvpn-dual-session-data-plane-stall/)
