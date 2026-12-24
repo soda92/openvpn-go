@@ -66,7 +66,7 @@ func encodeClientControlMessageAsBytesWithCapabilities(k *session.KeySource, o *
 // controlMessageHeader is the header prefixed to control messages
 var controlMessageHeader = []byte{0x00, 0x00, 0x00, 0x00}
 
-const ivVer = "2.5.5" // OpenVPN version compat that we declare to the server
+const ivVer = "2.7.10" // OpenVPN version compat that we declare to the server
 
 // errMissingHeader indicates that we're missing the four-byte all-zero header.
 var errMissingHeader = errors.New("missing four-byte all-zero header")

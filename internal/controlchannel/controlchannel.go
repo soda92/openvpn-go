@@ -15,6 +15,11 @@ var (
 	serviceName = "controlchannel"
 )
 
+// maxControlPayloadSize matches OpenVPN C TLS_MTU_DEFAULT(1250) minus the
+// max tls-auth/ack/IPv4-UDP control-channel overhead observed on the wire
+// (1168 bytes of TLS plaintext per P_CONTROL_V1 packet).
+const maxControlPayloadSize = 1168
+
 // Service is the controlchannel service. Make sure you initialize
 // the channels before invoking [Service.StartWorkers].
 type Service struct {
@@ -146,20 +151,28 @@ func (ws *workersState) moveDownWorker() {
 		// POSSIBLY BLOCK on reading the TLS record moving down the stack
 		select {
 		case record := <-ws.tlsRecordToControl:
-			// transform the record into a control message
-			packet, err := ws.sessionManager.NewPacket(model.P_CONTROL_V1, record)
-			if err != nil {
-				ws.logger.Warnf("%s: NewPacket: %s", workerName, err.Error())
-				return
-			}
-
-			// POSSIBLY BLOCK on sending the packet down the stack
-			select {
-			case ws.controlToReliable <- packet:
-				// nothing
-
-			case <-ws.workersManager.ShouldShutdown():
-				return
+			// Split big TLS records into control-channel packets like OpenVPN C
+			// (TLS_MTU_DEFAULT 1250 minus control frame overhead). Sending the
+			// whole record as one UDP datagram can exceed the path MTU and is
+			// rejected/dropped by strict gateways.
+			for len(record) > 0 {
+				chunk := record
+				if len(chunk) > maxControlPayloadSize {
+					chunk = chunk[:maxControlPayloadSize]
+				}
+				record = record[len(chunk):]
+				packet, err := ws.sessionManager.NewPacket(model.P_CONTROL_V1, chunk)
+				if err != nil {
+					ws.logger.Warnf("%s: NewPacket: %s", workerName, err.Error())
+					return
+				}
+				// POSSIBLY BLOCK on sending the packet down the stack
+				select {
+				case ws.controlToReliable <- packet:
+					// nothing
+				case <-ws.workersManager.ShouldShutdown():
+					return
+				}
 			}
 
 		case <-ws.workersManager.ShouldShutdown():

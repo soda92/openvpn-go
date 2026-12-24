@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 )
 
@@ -31,12 +32,40 @@ type Capabilities struct {
 	CCExitNotify  bool
 	AuthFailTemp  bool
 	DynTLSCrypt   bool
+
+	// Peer-info fields matching OpenVPN C's push_peer_info().
+	Platform     string
+	TCPNonLinear bool
+	MTU          int
+	NCP          bool
+	Ciphers      string
+}
+
+func platformFromGOOS(goos string) string {
+	switch goos {
+	case "windows":
+		return "win"
+	case "darwin":
+		return "mac"
+	case "linux", "android", "freebsd", "openbsd", "netbsd", "solaris":
+		return goos
+	default:
+		return ""
+	}
 }
 
 // DefaultCapabilities is the capability set of the current client. Only
 // features that are fully implemented are enabled.
 func DefaultCapabilities() Capabilities {
-	return Capabilities{DataV2: true}
+	return Capabilities{
+		DataV2:       true,
+		RequestPush:  true,
+		Platform:     platformFromGOOS(runtime.GOOS),
+		TCPNonLinear: true,
+		MTU:          1600,
+		NCP:          true,
+		Ciphers:      "AES-256-GCM:AES-128-GCM",
+	}
 }
 
 // IVProto encodes the capability set as the integer advertised in IV_PROTO.
@@ -72,10 +101,26 @@ func (c Capabilities) IVProto() int {
 	return v
 }
 
-// PeerInfo builds the key-method-2 peer-info block advertised to the server.
+// PeerInfo builds the key-method-2 peer-info block advertised to the server,
+// following the field set/order of OpenVPN C push_peer_info().
 func (c Capabilities) PeerInfo(ivVer string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "IV_VER=%s\n", ivVer)
+	if c.Platform != "" {
+		fmt.Fprintf(&b, "IV_PLAT=%s\n", c.Platform)
+	}
+	if c.TCPNonLinear {
+		b.WriteString("IV_TCPNL=1\n")
+	}
+	if c.MTU > 0 {
+		fmt.Fprintf(&b, "IV_MTU=%d\n", c.MTU)
+	}
+	if c.NCP {
+		b.WriteString("IV_NCP=2\n")
+	}
+	if c.Ciphers != "" {
+		fmt.Fprintf(&b, "IV_CIPHERS=%s\n", c.Ciphers)
+	}
 	fmt.Fprintf(&b, "IV_PROTO=%d\n", c.IVProto())
 	return b.String()
 }

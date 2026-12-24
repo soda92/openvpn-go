@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,9 +69,17 @@ func (svc *Service) StartWorkers(
 		sessionManager: sessionManager,
 		workersManager: workersManager,
 		onFatal:        svc.OnFatal,
-		capabilities:   config.Capabilities(),
+		capabilities:   protocolCapabilities(config),
 	}
 	workersManager.StartWorker(ws.worker)
+}
+
+func protocolCapabilities(cfg *config.Config) pubprotocol.Capabilities {
+	caps := cfg.Capabilities()
+	if opts := cfg.OpenVPNOptions(); opts != nil && len(opts.DataCiphers) > 0 {
+		caps.Ciphers = strings.Join(opts.DataCiphers, ":")
+	}
+	return caps
 }
 
 // workersState contains the control channel state.
