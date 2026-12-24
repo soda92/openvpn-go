@@ -140,6 +140,13 @@ type TUN struct {
 	// lastActivity is the UnixNano timestamp of the last decrypted data-channel
 	// packet (including keepalive pings), used by the provider watchdog.
 	lastActivity atomic.Int64
+
+	// abortErr records why the session was closed when the control channel
+	// aborts it (for example AUTH_FAILED or a server RESTART). Read/Write
+	// return this error instead of net.ErrClosed so the provider can classify
+	// the reconnect decision.
+	abortMu  sync.Mutex
+	abortErr error
 }
 
 // newTUN creates a new TUN.
@@ -181,13 +188,40 @@ func (t *TUN) Close() error {
 	return nil
 }
 
+// Abort closes the tunnel with a terminal error so readers/writers see the
+// real reason (auth failure, server restart, control channel closed, ...).
+func (t *TUN) Abort(err error) {
+	if err == nil {
+		err = errors.New("openvpn session aborted")
+	}
+	t.abortMu.Lock()
+	if t.abortErr == nil {
+		t.abortErr = err
+	}
+	t.abortMu.Unlock()
+	_ = t.Close()
+}
+
+func (t *TUN) closedError() error {
+	t.abortMu.Lock()
+	defer t.abortMu.Unlock()
+	if t.abortErr != nil {
+		return t.abortErr
+	}
+	return net.ErrClosed
+}
+
 // SendExit tells the server we are leaving (OCC_EXIT) and gives it a moment to
-// process it. Best effort: a broken tunnel may have no working data plane.
+// process it. Best effort: a broken tunnel may have no working data plane, so
+// the write deadline is bounded and a failed/canceled write returns at once.
 func (t *TUN) SendExit() {
 	if t.session.NegotiationState() < model.S_ACTIVE {
 		return
 	}
-	if _, err := t.Write([]byte(occExitPacket)); err != nil {
+	_ = t.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+	_, err := t.Write([]byte(occExitPacket))
+	_ = t.SetWriteDeadline(time.Time{})
+	if err != nil {
 		return
 	}
 	time.Sleep(150 * time.Millisecond)
@@ -208,7 +242,7 @@ func (t *TUN) Read(data []byte) (int, error) {
 		case extra := <-t.tunUp:
 			t.readBuffer.Write(extra)
 		case <-t.hangup:
-			return 0, net.ErrClosed
+			return 0, t.closedError()
 		case <-t.readDeadline.wait():
 			return 0, os.ErrDeadlineExceeded
 		}
@@ -224,7 +258,7 @@ func (t *TUN) Write(data []byte) (int, error) {
 	case t.tunDown <- data:
 		return len(data), nil
 	case <-t.hangup:
-		return 0, net.ErrClosed
+		return 0, t.closedError()
 	case <-t.writeDeadline.wait():
 		return 0, os.ErrDeadlineExceeded
 	}

@@ -135,15 +135,13 @@ func maybeDecompress(b []byte, st *dataChannelState, opt *config.OpenVPNOptions)
 			payload = b[:]
 		}
 	default: // non-aead
+		if len(b) < 4 {
+			return []byte{}, fmt.Errorf("%w: missing packet id", ErrCannotDecrypt)
+		}
 		remotePacketID := model.PacketID(binary.BigEndian.Uint32(b[:4]))
-		lastKnownRemote, err := st.RemotePacketID()
-		if err != nil {
-			return payload, err
+		if err := st.AcceptRemotePacketID(remotePacketID); err != nil {
+			return []byte{}, err
 		}
-		if remotePacketID <= lastKnownRemote {
-			return []byte{}, ErrReplayAttack
-		}
-		st.SetRemotePacketID(remotePacketID)
 
 		switch opt.Compress {
 		case config.CompressionStub, config.CompressionLZONo:

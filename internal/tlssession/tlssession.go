@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/soda92/openvpn-go/internal/model"
@@ -40,6 +41,11 @@ type Service struct {
 	// TLSRecordDown is data being transferred down from us to the control
 	// channel.
 	TLSRecordDown *chan []byte
+
+	// OnFatal, when set, is called when a post-handshake control message
+	// terminates the session (AUTH_FAILED, RESTART, HALT, EXIT) or when the
+	// TLS control channel closes unexpectedly.
+	OnFatal func(error)
 }
 
 // StartWorkers starts the tlssession workers. See the [ARCHITECTURE]
@@ -60,6 +66,7 @@ func (svc *Service) StartWorkers(
 		tlsRecordUp:    svc.TLSRecordUp,
 		sessionManager: sessionManager,
 		workersManager: workersManager,
+		onFatal:        svc.OnFatal,
 	}
 	workersManager.StartWorker(ws.worker)
 }
@@ -74,6 +81,17 @@ type workersState struct {
 	keyUp          chan<- *session.DataChannelKey
 	sessionManager *session.Manager
 	workersManager *workers.Manager
+	onFatal        func(error)
+
+	connMu    sync.Mutex
+	tlsConn   net.Conn
+	tlsBio    *tlsBio
+	fatalOnce sync.Once
+}
+
+type tlsAuthResult struct {
+	conn net.Conn
+	err  error
 }
 
 // worker is the main loop of the tlssession
@@ -81,6 +99,7 @@ func (ws *workersState) worker() {
 	workerName := fmt.Sprintf("%s: worker", serviceName)
 
 	defer func() {
+		ws.closeActiveTLS()
 		ws.workersManager.OnWorkerDone(workerName)
 		ws.workersManager.StartShutdown()
 	}()
@@ -89,7 +108,8 @@ func (ws *workersState) worker() {
 	for {
 		select {
 		case notif := <-ws.notifyTLS:
-			if (notif.Flags & model.NotificationReset) != 0 {
+			if notif != nil && (notif.Flags&model.NotificationReset) != 0 {
+				ws.closeActiveTLS()
 				if err := ws.tlsAuth(); err != nil {
 
 					// TODO(ainghazal): pass the failure to the tracer too.
@@ -111,79 +131,112 @@ func (ws *workersState) worker() {
 	}
 }
 
-// tlsAuth runs the TLS auth algorithm
+func (ws *workersState) setActiveTLS(tlsConn net.Conn, bio *tlsBio) {
+	ws.connMu.Lock()
+	ws.tlsConn = tlsConn
+	ws.tlsBio = bio
+	ws.connMu.Unlock()
+}
+
+func (ws *workersState) closeActiveTLS() {
+	ws.connMu.Lock()
+	tlsConn := ws.tlsConn
+	bio := ws.tlsBio
+	ws.tlsConn = nil
+	ws.tlsBio = nil
+	ws.connMu.Unlock()
+	// Close the BIO first: tls.Conn.Close may try to emit close_notify via
+	// tlsBio.Write, and closing the BIO hangup unblocks that write even if
+	// the control-channel workers have already stopped.
+	if bio != nil {
+		_ = bio.Close()
+	}
+	if tlsConn != nil {
+		_ = tlsConn.Close()
+	}
+}
+
+// tlsAuth runs the TLS handshake/auth/push exchange and then keeps the TLS
+// control session alive so post-handshake server commands can be processed.
 func (ws *workersState) tlsAuth() error {
 	// create the BIO to use channels as a socket
 	conn := newTLSBio(ws.logger, ws.tlsRecordUp, ws.tlsRecordDown)
-	defer conn.Close()
 
 	// we construct the certCfg from options, that has access to the certificate material
 	certCfg, err := newCertConfigFromOptions(ws.options)
 	if err != nil {
+		_ = conn.Close()
 		return err
 	}
 
 	// tlsConf is a tls.Config obtained from our own initialization function
 	tlsConf, err := initTLSFn(certCfg)
 	if err != nil {
+		_ = conn.Close()
 		return err
 	}
 
-	// run the real algorithm in a background goroutine
-	errorch := make(chan error)
-	go ws.doTLSAuth(conn, tlsConf, errorch)
+	// Run the handshake/auth exchange in a goroutine so worker shutdown can
+	// interrupt it by closing the BIO.
+	resCh := make(chan tlsAuthResult, 1)
+	go func() {
+		tlsConn, err := ws.doTLSAuth(conn, tlsConf)
+		resCh <- tlsAuthResult{conn: tlsConn, err: err}
+	}()
 
 	select {
-	case err := <-errorch:
-		return err
-
+	case res := <-resCh:
+		if res.err != nil {
+			_ = conn.Close()
+			return res.err
+		}
+		ws.setActiveTLS(res.conn, conn)
+		// Keep consuming decrypted control-channel payloads for the lifetime
+		// of the TLS session. Otherwise controlchannel blocks forever on
+		// TLSRecordUp after the first post-handshake server message.
+		go ws.readControlMessages(res.conn)
+		return nil
 	case <-ws.workersManager.ShouldShutdown():
+		_ = conn.Close()
 		return workers.ErrShutdown
 	}
 }
 
-// doTLSAuth is the internal implementation of tlsAuth such that tlsAuth
-// can interrupt this function early if needed.
-func (ws *workersState) doTLSAuth(conn net.Conn, config *tls.Config, errorch chan<- error) {
+// doTLSAuth performs the TLS handshake, auth key exchange and PUSH exchange.
+// On success it returns the live TLS connection (owned by the worker) so the
+// control-channel reader can continue using it.
+func (ws *workersState) doTLSAuth(conn net.Conn, config *tls.Config) (net.Conn, error) {
 	ws.logger.Debug("tlsession: doTLSAuth: started")
 	defer ws.logger.Debug("tlssession: doTLSAuth: done")
 
 	// do the TLS handshake
 	tlsConn, err := tlsHandshakeFn(conn, config)
 	if err != nil {
-		errorch <- err
-		return
+		return nil, err
 	}
-	// In case you're wondering why we don't need to close the conn:
-	// we don't care since the underlying conn is a tlsBio
-	// defer tlsConn.Close()
 
 	// we need the active key to create the first control message
 	activeKey, err := ws.sessionManager.ActiveKey()
 	if err != nil {
-		errorch <- err
-		return
+		return nil, err
 	}
 
 	// send the first control message with random material
 	if err := ws.sendAuthRequestMessage(tlsConn, activeKey); err != nil {
-		errorch <- err
-		return
+		return nil, err
 	}
 	ws.sessionManager.SetNegotiationState(model.S_SENT_KEY)
 
 	// read the server's keySource and options
 	remoteKey, serverOptions, err := ws.recvAuthReplyMessage(tlsConn)
 	if err != nil {
-		errorch <- err
-		return
+		return nil, err
 	}
 	ws.logger.Debugf("Remote options: %s", serverOptions)
 
 	// init the tunnel info
 	if err := ws.sessionManager.InitTunnelInfo(serverOptions); err != nil {
-		errorch <- err
-		return
+		return nil, err
 	}
 
 	// add the remote key to the active key
@@ -192,15 +245,13 @@ func (ws *workersState) doTLSAuth(conn net.Conn, config *tls.Config, errorch cha
 
 	// send the push request
 	if err := ws.sendPushRequestMessage(tlsConn); err != nil {
-		errorch <- err
-		return
+		return nil, err
 	}
 
 	// obtain tunnel info from the push response
 	tinfo, err := ws.recvPushResponseMessage(tlsConn)
 	if err != nil {
-		errorch <- err
-		return
+		return nil, err
 	}
 
 	// update with extra information obtained from push response
@@ -210,9 +261,13 @@ func (ws *workersState) doTLSAuth(conn net.Conn, config *tls.Config, errorch cha
 	ws.sessionManager.SetNegotiationState(model.S_ACTIVE)
 
 	// notify the datachannel that we've got a key pair ready to use
-	ws.keyUp <- activeKey
+	select {
+	case ws.keyUp <- activeKey:
+	case <-ws.workersManager.ShouldShutdown():
+		return nil, workers.ErrShutdown
+	}
 
-	errorch <- nil
+	return tlsConn, nil
 }
 
 // sendAuthRequestMessage sends the auth request message

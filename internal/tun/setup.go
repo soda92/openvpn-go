@@ -98,6 +98,7 @@ func startWorkers(config *config.Config, conn networkio.FramingConn,
 		KeyUp:         nil,
 		TLSRecordUp:   make(chan []byte),
 		TLSRecordDown: nil,
+		OnFatal:       tunDevice.Abort,
 	}
 
 	// connect the tlsstate service and the controlchannel service

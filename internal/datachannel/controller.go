@@ -3,6 +3,7 @@ package datachannel
 import (
 	"bytes"
 	"crypto/hmac"
+	"encoding/binary"
 	"fmt"
 	"strings"
 
@@ -129,6 +130,7 @@ func (d *DataChannel) setupKeys(dck *session.DataChannelKey) error {
 	hashSize := d.state.hash().Size()
 	d.state.hmacLocal = hmac.New(d.state.hash, hmacLocal[:hashSize])
 	d.state.hmacRemote = hmac.New(d.state.hash, hmacRemote[:hashSize])
+	d.state.ResetReplay()
 
 	log.Info("Key derivation OK")
 	return nil
@@ -217,6 +219,19 @@ func (d *DataChannel) readPacket(p *model.Packet) ([]byte, error) {
 	plaintext, err := d.decrypt(p.Payload, p.Opcode, p.KeyID, p.PeerID)
 	if err != nil {
 		return nil, err
+	}
+
+	// AEAD packet-id lives in the clear as part of the authenticated header.
+	// Only update the replay window after authentication succeeded. For
+	// non-AEAD packets the packet-id is read from the decrypted plaintext in
+	// maybeDecompress, matching OpenVPN's CBC handling.
+	if d.state.dataCipher.isAEAD() {
+		if len(p.Payload) < 4 {
+			return nil, fmt.Errorf("%w: missing packet id", ErrCannotDecrypt)
+		}
+		if err := d.state.AcceptRemotePacketID(model.PacketID(binary.BigEndian.Uint32(p.Payload[:4]))); err != nil {
+			return nil, err
+		}
 	}
 
 	// get plaintext payload from the decrypted plaintext

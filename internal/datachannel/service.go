@@ -5,6 +5,7 @@ package datachannel
 //
 
 import (
+	"bytes"
 	"fmt"
 	"sync"
 	"time"
@@ -75,6 +76,7 @@ func (s *Service) StartWorkers(
 		sessionManager:       sessionManager,
 		tunToData:            s.TUNToData,
 		keepalive:            make(chan []byte, 1),
+		sent:                 make(chan struct{}, 1),
 		workersManager:       workersManager,
 	}
 
@@ -98,7 +100,21 @@ type workersState struct {
 	sessionManager       *session.Manager
 	tunToData            <-chan []byte
 	keepalive            chan []byte
+	sent                 chan struct{}
 	workersManager       *workers.Manager
+}
+
+// noteOutbound records that a data-channel packet was written to the network
+// pipeline. OpenVPN resets its ping send timer on every outgoing link packet,
+// so the keepalive worker only sends a ping after a full idle interval.
+func (ws *workersState) noteOutbound() {
+	if ws.sent == nil {
+		return
+	}
+	select {
+	case ws.sent <- struct{}{}:
+	default:
+	}
 }
 
 // moveDownWorker moves packets down the stack. It will BLOCK on PacketDown
@@ -126,14 +142,15 @@ func (ws *workersState) moveDownWorker(firstKeyReady <-chan any) {
 
 				select {
 				case ws.dataOrControlToMuxer <- packet:
+					ws.noteOutbound()
 				case <-ws.workersManager.ShouldShutdown():
 					return
 				}
 
 			case payload := <-ws.keepalive:
-				// Keepalive pings are data-channel packets with a 16-byte
-				// payload. Sending one keeps the server's ping-restart timer
-				// alive and refreshes NAT mappings.
+				// Keepalive pings are data-channel packets with the standard
+				// 16-byte ping payload. Sending one keeps the server's
+				// ping-restart timer alive and refreshes NAT mappings.
 				packet, err := ws.dataChannel.writePacket(payload)
 				if err != nil {
 					ws.logger.Warnf("error encrypting keepalive: %v", err)
@@ -141,6 +158,7 @@ func (ws *workersState) moveDownWorker(firstKeyReady <-chan any) {
 				}
 				select {
 				case ws.dataOrControlToMuxer <- packet:
+					ws.noteOutbound()
 				case <-ws.workersManager.ShouldShutdown():
 					return
 				}
@@ -180,18 +198,19 @@ func (ws *workersState) moveUpWorker() {
 				ws.onActivity()
 			}
 
-			if len(decrypted) == 16 {
-				// OpenVPN keepalive ping: echo the payload back so the server
-				// sees traffic and does not hit ping-restart.
-				select {
-				case ws.keepalive <- append([]byte(nil), decrypted...):
-				default:
-				}
+			if bytes.Equal(decrypted, openVPNPingPayload) {
+				// OpenVPN C treats an incoming ping as authenticated link
+				// activity and drops it. It does not echo it back.
 				continue
 			}
 
-			// POSSIBLY BLOCK writing up towards TUN
-			ws.dataToTUN <- decrypted
+			// POSSIBLY BLOCK writing up towards TUN, but unblock on shutdown
+			// so Abort/Close cannot deadlock waiting for all workers.
+			select {
+			case ws.dataToTUN <- decrypted:
+			case <-ws.workersManager.ShouldShutdown():
+				return
+			}
 		case <-ws.workersManager.ShouldShutdown():
 			return
 		}
@@ -233,11 +252,13 @@ func (ws *workersState) keyWorker(firstKeyReady chan<- any) {
 	}
 }
 
-const openVPNPingPayload = "\x2a\x18\x7b\xf3\x64\x1e\xb4\xcb\x07\xed\x2d\x0a\x98\x1f\xc7\x48"
+var openVPNPingPayload = []byte{0x2a, 0x18, 0x7b, 0xf3, 0x64, 0x1e, 0xb4, 0xcb, 0x07, 0xed, 0x2d, 0x0a, 0x98, 0x1f, 0xc7, 0x48}
 
-// keepaliveWorker sends a data-channel ping at the interval pushed by the
-// server (PING_REPLY "ping N"). Without it the server's ping-restart drops the
-// session even though the control channel still looks connected.
+// keepaliveWorker sends a data-channel ping after one full pushed ping
+// interval without outgoing traffic (ping N). Any outgoing data-channel
+// packet resets the timer, matching OpenVPN's ping_send_interval semantics.
+// Without it the server's ping-restart drops the session even though the
+// control channel still looks connected.
 func (ws *workersState) keepaliveWorker(firstKeyReady <-chan any) {
 	workerName := serviceName + ":keepaliveWorker"
 	defer func() {
@@ -258,15 +279,25 @@ func (ws *workersState) keepaliveWorker(firstKeyReady <-chan any) {
 		}
 		return
 	}
-	ticker := time.NewTicker(time.Duration(interval) * time.Second)
-	defer ticker.Stop()
+	timeout := time.Duration(interval) * time.Second
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	for {
 		select {
-		case <-ticker.C:
+		case <-ws.sent:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(timeout)
+		case <-timer.C:
 			select {
-			case ws.keepalive <- []byte(openVPNPingPayload):
+			case ws.keepalive <- append([]byte(nil), openVPNPingPayload...):
 			default:
 			}
+			timer.Reset(timeout)
 		case <-ws.workersManager.ShouldShutdown():
 			return
 		}
