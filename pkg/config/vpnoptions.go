@@ -130,9 +130,20 @@ type OpenVPNOptions struct {
 	RenegSec int
 
 	// ExplicitExitNotify is the configured --explicit-exit-notify value in
-	// seconds (0 when disabled). Peer-info/control-channel EXIT support is not
-	// advertised yet, but clean close sends data-channel OCC_EXIT.
+	// seconds (0 when disabled).
 	ExplicitExitNotify int
+
+	// DataCiphers is the parsed --data-ciphers list (NCP cipher preference).
+	DataCiphers []string
+
+	// FallbackCipher is --data-ciphers-fallback (used in the key-method-2
+	// options string, like OpenVPN C's legacy ciphername field).
+	FallbackCipher string
+
+	// CompressSet records whether compression was explicitly configured; the
+	// options string only advertises compress when configured (OpenVPN C does
+	// not emit "compress" by default).
+	CompressSet bool
 
 	// Below are options that do not conform strictly to the OpenVPN configuration format, but still can
 	// be understood by us in a configuration file:
@@ -196,11 +207,21 @@ func (o *OpenVPNOptions) ServerOptionsString() string {
 	if linkMTU == 0 {
 		linkMTU = 1549
 	}
+	optionCipher := o.Cipher
+	if o.FallbackCipher != "" {
+		optionCipher = o.FallbackCipher
+	}
+	if optionCipher != "" {
+		parts := strings.Split(optionCipher, "-")
+		if len(parts) > 1 {
+			keysize = parts[1]
+		}
+	}
 	s := fmt.Sprintf("V4,dev-type tun,link-mtu %d,tun-mtu 1500,proto %sv4", linkMTU, proto)
 	if o.TLSKeyDirection == 1 {
 		s += ",keydir 1"
 	}
-	s += fmt.Sprintf(",cipher %s,auth %s,keysize %s", o.Cipher, o.Auth, keysize)
+	s += fmt.Sprintf(",cipher %s,auth %s,keysize %s", optionCipher, o.Auth, keysize)
 	if len(o.TLSKey) > 0 {
 		s += ",tls-auth"
 	}
@@ -209,7 +230,7 @@ func (o *OpenVPNOptions) ServerOptionsString() string {
 		s = s + ",compress stub"
 	} else if o.Compress == "lzo-no" {
 		s = s + ",lzo-comp no"
-	} else if o.Compress == CompressionEmpty {
+	} else if o.Compress == CompressionEmpty && o.CompressSet {
 		s = s + ",compress"
 	}
 	return s
@@ -350,6 +371,7 @@ func parseCompress(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
 	if len(p) > 1 {
 		return o, fmt.Errorf("%w: %s", ErrBadConfig, "compress: only empty/stub options supported")
 	}
+	o.CompressSet = true
 	if len(p) == 0 {
 		o.Compress = CompressionEmpty
 		return o, nil
@@ -362,7 +384,8 @@ func parseCompress(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
 }
 
 func parseCompLZO(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
-	if p[0] != "no" {
+	o.CompressSet = true
+	if len(p) == 0 || p[0] != "no" {
 		return o, fmt.Errorf("%w: %s", ErrBadConfig, "comp-lzo: compression not supported")
 	}
 	o.Compress = "lzo-no"
@@ -419,6 +442,38 @@ func parseExplicitExitNotify(p []string, o *OpenVPNOptions) (*OpenVPNOptions, er
 		n = v
 	}
 	o.ExplicitExitNotify = n
+	return o, nil
+}
+
+// parseDataCiphers parses --data-ciphers (colon-separated NCP cipher list).
+func parseDataCiphers(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
+	if len(p) != 1 {
+		return o, fmt.Errorf("%w: data-ciphers expects one argument", ErrBadConfig)
+	}
+	parts := strings.Split(p[0], ":")
+	ciphers := make([]string, 0, len(parts))
+	for _, c := range parts {
+		c = strings.TrimSpace(c)
+		if c != "" {
+			ciphers = append(ciphers, c)
+		}
+	}
+	if len(ciphers) == 0 {
+		return o, fmt.Errorf("%w: empty data-ciphers list", ErrBadConfig)
+	}
+	o.DataCiphers = ciphers
+	return o, nil
+}
+
+func parseDataCiphersFallback(p []string, o *OpenVPNOptions) (*OpenVPNOptions, error) {
+	if len(p) != 1 {
+		return o, fmt.Errorf("%w: data-ciphers-fallback expects one argument", ErrBadConfig)
+	}
+	cipher := strings.TrimSpace(p[0])
+	if !hasElement(cipher, SupportedCiphers) {
+		return o, fmt.Errorf("%w: unsupported data-ciphers-fallback: %s", ErrBadConfig, cipher)
+	}
+	o.FallbackCipher = cipher
 	return o, nil
 }
 
@@ -483,17 +538,19 @@ func ParseStaticKey(data []byte) ([]byte, error) {
 }
 
 var pMap = map[string]interface{}{
-	"proto":                parseProto,
-	"remote":               parseRemote,
-	"cipher":               parseCipher,
-	"auth":                 parseAuth,
-	"compress":             parseCompress,
-	"comp-lzo":             parseCompLZO,
-	"proxy-obfs4":          parseProxyOBFS4,
-	"tls-version-max":      parseTLSVerMax, // this is currently ignored because of uTLS
-	"key-direction":        parseKeyDirection,
-	"reneg-sec":            parseRenegSec,
-	"explicit-exit-notify": parseExplicitExitNotify,
+	"proto":                 parseProto,
+	"remote":                parseRemote,
+	"cipher":                parseCipher,
+	"auth":                  parseAuth,
+	"compress":              parseCompress,
+	"comp-lzo":              parseCompLZO,
+	"proxy-obfs4":           parseProxyOBFS4,
+	"tls-version-max":       parseTLSVerMax, // this is currently ignored because of uTLS
+	"key-direction":         parseKeyDirection,
+	"reneg-sec":             parseRenegSec,
+	"explicit-exit-notify":  parseExplicitExitNotify,
+	"data-ciphers":          parseDataCiphers,
+	"data-ciphers-fallback": parseDataCiphersFallback,
 }
 
 var pMapDir = map[string]interface{}{
@@ -506,7 +563,7 @@ var pMapDir = map[string]interface{}{
 
 func parseOption(opt *OpenVPNOptions, dir, key string, p []string, lineno int) (*OpenVPNOptions, error) {
 	switch key {
-	case "proto", "remote", "cipher", "auth", "compress", "comp-lzo", "tls-version-max", "proxy-obfs4", "key-direction", "reneg-sec", "explicit-exit-notify":
+	case "proto", "remote", "cipher", "auth", "compress", "comp-lzo", "tls-version-max", "proxy-obfs4", "key-direction", "reneg-sec", "explicit-exit-notify", "data-ciphers", "data-ciphers-fallback":
 		fn := pMap[key].(func([]string, *OpenVPNOptions) (*OpenVPNOptions, error))
 		if updatedOpt, e := fn(p, opt); e != nil {
 			return updatedOpt, e

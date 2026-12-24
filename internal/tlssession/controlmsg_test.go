@@ -30,7 +30,9 @@ func TestEncodeClientControlMessageCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(msg, []byte("IV_VER=2.5.5\nIV_PROTO=6\n")) {
+	if !bytes.Contains(msg, []byte("IV_VER=2.7.10\n")) ||
+		!bytes.Contains(msg, []byte("IV_PROTO=6\n")) ||
+		!bytes.Contains(msg, []byte("IV_NCP=2\n")) {
 		t.Fatalf("peer info does not advertise configured capabilities: %x", msg)
 	}
 }

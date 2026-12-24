@@ -267,3 +267,9 @@ var (
 	tlsFactoryFn   = parrotTLSFactory
 	tlsHandshakeFn = tlsHandshake
 )
+
+func init() {
+	if os.Getenv("VPNGUI_OPENVPN_TLS_MODE") == "go" {
+		tlsFactoryFn = defaultTLSFactory
+	}
+}
