@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -257,20 +256,6 @@ func (ws *workersState) doTLSAuth(conn net.Conn, config *tls.Config) (net.Conn, 
 	// add the remote key to the active key
 	activeKey.AddRemoteKey(remoteKey)
 	ws.sessionManager.SetNegotiationState(model.S_GOT_KEY)
-
-	// OpenVPN C delays its first PUSH_REQUEST by about 1s after connection
-	// establishment (wait_for_connect coarse timer). This env-gated delay is
-	// for protocol A/B experiments only.
-	if raw := os.Getenv("VPNGUI_OPENVPN_PUSH_DELAY"); raw != "" {
-		if delay, err := time.ParseDuration(raw); err == nil && delay > 0 {
-			ws.logger.Infof("tlssession: delaying PUSH_REQUEST by %s", delay)
-			select {
-			case <-time.After(delay):
-			case <-ws.workersManager.ShouldShutdown():
-				return nil, workers.ErrShutdown
-			}
-		}
-	}
 
 	// send the push request
 	if err := ws.sendPushRequestMessage(tlsConn); err != nil {
